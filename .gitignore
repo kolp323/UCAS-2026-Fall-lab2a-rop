@@ -1,0 +1,19 @@
+# Python / pwntools
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+core
+core.*
+
+# GDB / debugging artifacts
+.gdb_history
+peda-session-*.txt
+
+# Build / staging / temporary files
+dist/
+build_submission/
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
