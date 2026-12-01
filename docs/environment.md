@@ -33,7 +33,7 @@
 1. **pip 升级校验问题**：在 WSL 内执行 `pip install --upgrade pip` 会触发 sha256 校验失败，改为保持现有 pip 直接安装目标包解决。
 2. **WSL 输出含 null 字节**：Windows PowerShell 调用 `wsl` 输出偶尔包含 `\0` 字符，处理脚本统一过滤（PowerShell `-replace "`0",""` 或 Linux `tr -d '\0'`）。
 3. **非登录 shell PATH 缺失**：通过 `wsl -d Ubuntu-22.04 -- bash -s` 执行命令时，默认不包含 `~/.local/bin`，所有脚本首行统一加上 `export PATH="$HOME/.local/bin:$PATH"`。
-4. **中文工作路径与 NTFS 权限**：工作区位于 `/mnt/e/users/桌面/软件与系统安全/EX2A`，为确保 ELF 可执行权限（`chmod +x`）和 GDB/pwntools 路径稳定，验证脚本支持将单个目标二进制复制到 `/tmp/ex2a_run/<case>` 下运行验证，并把真实日志回写到工作区 `evidence/`。
+4. **纯英文路径与 NTFS 权限**：项目已迁移至纯英文路径 `/mnt/e/users/VScodeProject/C++/UCAS-2026-Fall_Software-and-system-security/lab2a-rop`，彻底避免了中文路径兼容问题；若在 NTFS 挂载盘执行 ELF 遇到 `chmod +x` 权限限制，可将单个目标文件临时复制到 `/tmp/ex2a_run` 调试，再将日志与脚本回写到 `challenges/` 与 `evidence/`。
 5. **glibc 2.35 兼容性要点**：
    - 64 位调用 `system()` 存在 `movaps` 16 字节栈对齐要求，需在 ROP 链中适当插入 `ret` gadget；
    - 32 位 `ret2libc3` 需使用本机 `/lib32/libc.so.6` 计算真实偏移；

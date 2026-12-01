@@ -15,7 +15,7 @@
 ## 2. 环境与 `checksec` 实测基线
 
 - **环境**：WSL2 Ubuntu 22.04 / `Linux 6.6.87.2-microsoft-standard-WSL2 x86_64` / ASLR = `2`
-- **二进制属性**（来自 `evidence/checksec.txt`）：
+- **二进制属性**（来自 `evidence/08-srop-smallest/checksec.txt`）：
   - 格式：`ELF 64-bit LSB executable, x86-64, version 1 (SYSV), statically linked, stripped`
   - **RELRO**：`No RELRO`
   - **Stack Canary**：`No canary found`
@@ -62,6 +62,6 @@
 - **课件与分类核对**：已确认属于 CTF-wiki `advanced-rop` 分类，与基础 6 题和中级 `ret2csu` 互不重复，且已登记备选题 `ret2dlresolve`。
 - **学生实测状态**：`待学生独立复现并填入`
   - 脚本路径：`待填入`
-  - 运行日志路径：`evidence/待填入`
+  - 运行日志路径：`evidence/08-srop-smallest/待填入`
   - 截图 / 录屏编号：`待填入`
   - 学生复核结论与日期：`待复核`

@@ -13,6 +13,9 @@ peda-session-*.txt
 # Build / staging / temporary files
 dist/
 build_submission/
+*_DRYRUN.zip
+*.raw.pdf
+*.tmp.pdf
 *.tmp
 *.bak
 .DS_Store

@@ -460,9 +460,9 @@ def export_docx(blocks: List[Tuple[str, object]], out_docx: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Export EX2A Markdown report to PDF and DOCX.")
     default_root = Path(__file__).resolve().parent.parent
-    parser.add_argument("--input", type=Path, default=default_root / "report" / "ex2A_report.md")
-    parser.add_argument("--pdf", type=Path, default=default_root / "report" / "ex2A_report_draft.pdf")
-    parser.add_argument("--docx", type=Path, default=default_root / "report" / "ex2A_report_draft.docx")
+    parser.add_argument("--input", type=Path, default=default_root / "deliverables" / "report.md")
+    parser.add_argument("--pdf", type=Path, default=default_root / "deliverables" / "lab2A-report-draft.pdf")
+    parser.add_argument("--docx", type=Path, default=default_root / "deliverables" / "lab2A-report-draft.docx")
     parser.add_argument("--min-pages", type=int, default=4)
     args = parser.parse_args()
 

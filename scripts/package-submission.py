@@ -144,9 +144,9 @@ def build_zip(
         raise SystemExit(f"ERROR: Report must be .pdf or .docx, got: {report_path.suffix}")
     report_filename = f"{prefix}_ex2A_report{report_path.suffix.lower()}"
 
-    src_root = workspace_root / "src"
+    src_root = workspace_root / "challenges"
     if not src_root.exists():
-        raise SystemExit(f"ERROR: Source directory not found: {src_root}")
+        raise SystemExit(f"ERROR: Challenge directory not found: {src_root}")
 
     if video_path is None or not video_path.exists():
         if not dry_run:
@@ -205,11 +205,11 @@ def main() -> None:
     parser.add_argument(
         "--report",
         type=Path,
-        default=default_root / "report" / "ex2A_report_draft.pdf",
+        default=default_root / "deliverables" / "lab2A-report-draft.pdf",
         help="Path to final .pdf or .docx report",
     )
     parser.add_argument("--video", type=Path, default=None, help="Path to final ex2A_play.mp4")
-    parser.add_argument("--out-dir", type=Path, default=default_root / "dist", help="Output directory")
+    parser.add_argument("--out-dir", type=Path, default=default_root / "deliverables", help="Output directory")
     parser.add_argument(
         "--dry-run",
         action="store_true",

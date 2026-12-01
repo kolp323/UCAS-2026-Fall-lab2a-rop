@@ -39,7 +39,7 @@
 
 ### 2.1 实验环境与工具链实测清单
 
-通过自动化环境核验脚本（`scripts/verify_env.sh`）在本地 WSL2 Ubuntu 22.04 中采集的真实基线如下：
+通过自动化环境核验脚本（`scripts/verify-env.sh`）在本地 WSL2 Ubuntu 22.04 中采集的真实基线如下：
 
 | 维度 / 工具 | 实测版本 / 状态 | 说明与兼容性备注 |
 | --- | --- | --- |
@@ -113,27 +113,27 @@
 - **赛题条件与源码缺陷**：`ret2text.c` 在 `main()` 中分配 `char buf[100]` 后调用 `gets(buf)`，产生无界栈溢出；同文件 `secure()` 函数虽未在主流程调用且带 `rand()` 校验，但其 `.text` 代码段包含现成的 `system("/bin/sh")` 调用。二进制关闭了 Canary 与 PIE，仅开启 NX。
 - **核心机理分析**：在 IA-32 函数尾声 `leave; ret` 执行时，`ret` 会直接将栈帧上方保存的返回地址加载进 `EIP`。由于缺乏 Stack Canary 检测且主程序为 No PIE，`.text` 中目标代码片段地址恒定不变；NX 仅阻止在栈上执行代码，并不阻止控制流转向程序自身合法的 `.text` 段。
 - **防护与局限**：将 `gets()` 替换为 `fgets(buf, sizeof(buf), stdin)` 可根除溢出入口；编译期开启 `-fstack-protector-strong -fPIE -pie` 即使存在越界写也能阻断控制流劫持。
-- **实测验证记录**：`[待学生独立复现后补充：脚本路径、GDB 栈偏移验证与真实终端运行截图]`（详见 `src/basic/01_ret2text/notes.md`）。
+- **实测验证记录**：`[待学生独立复现后补充：脚本路径、GDB 栈偏移验证与真实终端运行截图]`（详见 `challenges/basic/01-ret2text/notes.md`）。
 
 #### 3.2.2 EX2A-02：`ret2shellcode` — RWX 内存权限与现代内核 NX 演进
 
 - **赛题条件与源码缺陷**：`ret2shellcode.c` 移除了 `system()`，但定义了位于 `.bss` 段的全局数组 `char buf2[100]`，并在 `gets(buf)` 溢出后通过 `strncpy(buf2, buf, 100)` 将输入前 100 字节复制到 `buf2`。
 - **核心机理与本机新内核深度观察**：通过 `readelf -l` 实测可见，该 ELF 的 `PT_GNU_STACK` 标志为 **`RWE`**。在旧版 Linux 内核中，该标志会触发 `READ_IMPLIES_EXEC` 行为，使 `.bss`（`buf2`）同时具备读写执行权限（`rwxp`），违背 W^X 原则。但在本机 WSL2 的 **Linux 6.6.87** 内核上，`pwn checksec` 明确给出 **`NX enabled on new kernels`** 提示——现代内核（Linux 5.8+）已收紧对 `READ_IMPLIES_EXEC` 的处理，不再默认将 `.bss`/`.data` 自动提升为可执行段。这一实测差异生动展示了操作系统内核本身如何随时间演进并压缩历史遗留二进制的攻击面。
 - **防护与局限**：链接阶段严禁使用 `-z execstack`，始终保持数据段与栈区不可执行（W^X），从硬件页表层彻底终结传统代码注入。
-- **实测验证记录**：`[待学生独立复现后补充：GDB info proc mappings 权限截图、实际运行记录及与旧内核行为的实测对照]`（详见 `src/basic/02_ret2shellcode/notes.md`）。
+- **实测验证记录**：`[待学生独立复现后补充：GDB info proc mappings 权限截图、实际运行记录及与旧内核行为的实测对照]`（详见 `challenges/basic/02-ret2shellcode/notes.md`）。
 
 #### 3.2.3 EX2A-03：`ret2syscall` — 开启 NX 后的代码复用与系统调用边界
 
 - **赛题条件与源码缺陷**：`rop.c` 仅含全局字符串 `char *shell = "/bin/sh"` 与栈上 `gets(buf)`，既无 `system()` 又开启了 NX；但实测文件体积高达 **735,740 字节**（`statically linked` 静态链接），导致 `.text` 可执行段包含海量标准库指令片段。
 - **核心机理分析**：在 IA-32 Linux 下，用户态通过设置寄存器（`eax` 为系统调用号，如 `execve` 对应 `0xb`；`ebx`/`ecx`/`edx` 依次为前三个参数）并触发 `int 0x80` 陷入内核态完成受控操作。ROP 的本质是在开启 NX 后不再注入新指令，而是把栈指针 `esp` 转化为“程序计数器”，串联 `.text` 段中原本存在的短小 `ret` 结尾指令片段完成寄存器赋值与系统调用触发。
 - **防护与局限**：静态链接会极大扩大 gadget 供给面；工程上应优先动态链接、启用 PIE + Canary + Seccomp-BPF（限制非必要系统调用），并在现代硬件平台推进 Intel CET 影子栈（Shadow Stack）部署以从根本上校验返回地址完整性。
-- **实测验证记录**：`[待学生独立复现后补充：ROPgadget 检索记录与本地终端运行截图]`（详见 `src/basic/03_ret2syscall/notes.md`）。
+- **实测验证记录**：`[待学生独立复现后补充：ROPgadget 检索记录与本地终端运行截图]`（详见 `challenges/basic/03-ret2syscall/notes.md`）。
 
 #### 3.2.4 EX2A-04：`ret2libc1` — cdecl 栈帧传参与动态库 PLT 入口
 
 - **赛题条件与源码缺陷**：`ret2libc1.c` 为 32 位动态链接程序，`.rodata` 含 `"/bin/sh"` 字符串，`secure()` 中调用 `system("shell!?")`（引入了 `system@plt`），`main()` 含 `gets(buf1)`。
 - **核心机理分析**：IA-32 cdecl 约定通过栈传递参数——正常 `call` 指令压入返回地址后，被调函数总是将 `[esp]` 视为返回地址、将 `[esp + 4]` 视为第 1 个参数。即使系统开启 ASLR（值为 2），由于主程序为 No PIE，其 `.plt` 与 `.rodata` 地址固定，动态链接器可在运行时自动完成 `system@plt` 到随机化 `libc` 真实地址的解析。
-- **实测验证记录**：`[待学生独立复现后补充：checksec/符号分析与真实终端运行截图]`（详见 `src/basic/04_ret2libc1/notes.md`）。
+- **实测验证记录**：`[待学生独立复现后补充：checksec/符号分析与真实终端运行截图]`（详见 `challenges/basic/04-ret2libc1/notes.md`）。
 
 #### 3.2.5 EX2A-05：`ret2libc2` — 多函数串联与两种栈平衡方案对比
 
@@ -147,7 +147,7 @@
 | **可扩展性** | 高，可推广至任意参数个数与多阶段长链 | 低，仅适用于两函数参数数量匹配且无需后续优雅返回的收尾场景 |
 
 - **防护启示**：单纯从二进制中删除敏感字符串无法消除风险；必须开启 PIE 使 `.bss`/`.plt` 随机化并消除栈溢出源头。
-- **实测验证记录**：`[待学生独立复现后补充：方案 A 与方案 B 各自运行日志与截图]`（详见 `src/basic/05_ret2libc2/notes.md`）。
+- **实测验证记录**：`[待学生独立复现后补充：方案 A 与方案 B 各自运行日志与截图]`（详见 `challenges/basic/05-ret2libc2/notes.md`）。
 
 #### 3.2.6 EX2A-06：`ret2libc3` — PLT/GOT 延迟绑定与信息泄漏对抗 ASLR
 
@@ -155,7 +155,7 @@
 - **核心机理分析**：动态链接库（PIC）在开启 ASLR 后每次加载基址都会变化，Linux 采用 **PLT + GOT 延迟绑定** 机制在函数首次调用时通过 `_dl_runtime_resolve` 将真实共享库函数地址写入 `.got.plt`。由于 ASLR 仅随机化页对齐基址而不改变库内符号相对偏移，只要在 No PIE 条件下通过输出函数读取已解析的 GOT 表项（如 `__libc_start_main@got`）并重新回到程序入口（如 `_start`），即可按 $\text{libc\_base} = \text{addr}_{\text{runtime}}(f) - \text{offset}_{\text{libc}}(f)$ 精确算出运行期 `libc` 基址。
 - **Ubuntu 22.04 适配与盲盒反思**：本机 32 位运行库为 `/lib32/libc.so.6`（glibc 2.35），符号偏移与旧版系统不同；在无法直接获取目标机 `libc.so` 的真实场景中，往往需要结合多个泄漏函数的低 12 位页内偏移进行库指纹比对（如 `LibcSearcher`）或采用 `DynELF` 动态符号解析，但二者均面临指纹库覆盖不全或易受网络/过滤机制阻断的局限。
 - **RELRO 防护边界**：Full RELRO 将 `.got.plt` 设为只读，可彻底阻断 GOT 覆写攻击，但**无法阻止读取 GOT 内容实现信息泄漏**；因此防止信息泄漏必须依赖 PIE + 消除越界读/写。
-- **实测验证记录**：`[待学生独立复现后补充：两阶段泄漏地址计算日志与真实终端截图]`（详见 `src/basic/06_ret2libc3/notes.md`）。
+- **实测验证记录**：`[待学生独立复现后补充：两阶段泄漏地址计算日志与真实终端截图]`（详见 `challenges/basic/06-ret2libc3/notes.md`）。
 
 ---
 
@@ -170,14 +170,14 @@
   1. 预编译的 `level5` 因编译时已将 `__libc_csu_init` 静态打入自身 `.text`，因此在 Ubuntu 22.04 下仍保留该结构；
   2. 但若使用 Ubuntu 22.04 自带的 `gcc 11.4` + `glibc 2.35` 重新编译 `level5.c`，新二进制已彻底不再包含 `__libc_csu_init`（glibc 2.34 起将该逻辑迁入 `libc_start_main_impl`），从工具链层面直接消除了这一经典万能 gadget；
   3. 此外，x86-64 glibc 2.35 下 `system()` 内部使用 `movaps` SSE 指令，对 `rsp` 具有严格的 **16 字节对齐** 约束。
-- **实测验证记录**：`[待学生独立复现后补充：反汇编关键地址确认、本机 glibc 2.35 偏移核对与真实终端截图]`（详见 `src/medium/07_ret2csu_level5/notes.md`）。
+- **实测验证记录**：`[待学生独立复现后补充：反汇编关键地址确认、本机 glibc 2.35 偏移核对与真实终端截图]`（详见 `challenges/medium/07-ret2csu-level5/notes.md`）。
 
 #### 3.3.2 EX2A-08（高级 ROP）：`SROP`（`360春秋杯 smallest`，x86-64）
 
 - **选题与分类核实**：严格取自 CTF-wiki `advanced-rop` 章节（备选登记 `ret2dlresolve` / `2015 XDCTF pwn200`），为仅 **408 字节** 的纯静态 x86-64 汇编 ELF（`smallest`），开启 NX，无 Canary/PIE/RELRO，完全不依赖外部 libc。
 - **核心机理：无状态信号恢复机制**：面对仅有数条汇编指令、几乎找不到任何常规寄存器 gadget 的极简程序，SROP（Sigreturn Oriented Programming）利用了 Linux 内核信号处理机制的设计特性——当进程执行 `rt_sigreturn` 系统调用（x86-64 调用号 `rax = 15`）时，内核并不校验此前是否真实投递过信号，而是直接从当前用户态栈顶读取一个完整的 **Signal Frame（`ucontext_t`）** 并一次性恢复几乎全部 CPU 寄存器（含 `rip`、`rsp`、`rdi`、`rsi`、`rdx` 及代码段选择子 `cs = 0x33`）。结合 `read` 系统调用返回值等于读入字节数的特性，在极小代码面内即可实现任意寄存器上下文重载与栈迁移。
 - **纵深防御讨论**：SROP 揭示了操作系统 ABI 层面的潜在风险；除源头防溢出（Canary + 边界校验）与地址随机化（PIE + ASLR）外，更深层次的缓解手段包括 Seccomp-BPF 精细系统调用白名单（阻断高危 `execve`）、内核态 Signal Frame 完整性校验，以及 Intel CET 硬件级影子栈保护。
-- **实测验证记录**：`[待学生独立复现后补充：ASLR 下栈地址泄漏验证与 SROP 上下文切换实测终端截图]`（详见 `src/advanced/08_srop_smallest/notes.md`）。
+- **实测验证记录**：`[待学生独立复现后补充：ASLR 下栈地址泄漏验证与 SROP 上下文切换实测终端截图]`（详见 `challenges/advanced/08-srop-smallest/notes.md`）。
 
 ---
 
@@ -220,9 +220,9 @@
 
 本版本报告（Draft v1.0）严格遵循事实核验原则：所有环境参数、工具版本、8 个目标文件 SHA256、`checksec`/`readelf` 输出、源码分析及现代内核/glibc 兼容性结论均为本地 WSL Ubuntu 22.04 实测所得，**未虚构任何运行截图或测试结果**。在最终提交前，仍需由学生按课件独立完成以下闭环动作并回填本报告：
 
-1. 在本地 WSL 环境中完成 `EX2A-01` ~ `EX2A-08` 的实际运行验证，将真实终端截图与日志嵌入第 3 节对应小节并更新 `docs/evidence_index.md`；
-2. 录制完整演示视频 `姓名_学号_ex2A_play.mp4`（参考 `video/demo_storyboard.md`）；
-3. 填入真实姓名、学号与开源 Git 仓库 URL，重新运行 `scripts/export_report.py` 导出最终 PDF/DOCX，并通过 `scripts/build_submission_zip.py` 生成与校验最终未加密 ZIP 包。
+1. 在本地 WSL 环境中完成 `EX2A-01` ~ `EX2A-08` 的实际运行验证，将真实终端截图与日志嵌入第 3 节对应小节并更新 `evidence/index.md`；
+2. 录制完整演示视频 `姓名_学号_ex2A_play.mp4`（参考 `docs/video-storyboard.md`）；
+3. 填入真实姓名、学号与开源 Git 仓库 URL，重新运行 `scripts/export-report.py` 导出最终 PDF/DOCX，并通过 `scripts/package-submission.py` 生成与校验最终未加密 ZIP 包。
 
 ---
 

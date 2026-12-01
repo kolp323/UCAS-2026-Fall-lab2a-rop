@@ -1,44 +1,41 @@
-# 软件与系统安全 — 实验 2A：基于栈溢出的 ROP 利用（Linux）
+# lab2a-rop — 栈溢出 ROP 机理分析与二进制防护实验
 
-> **说明**：本目录为内部研发、复现与证据归档工作区；最终提交给课程网站的 ZIP 包由 `scripts/build_submission_zip.py` 按原始课件第 3 页规范重新组装（提交包内不含本 `README.md`）。
+软件与系统安全实验 2A（UCAS 2026 Fall）· Linux x86 / x86-64 · WSL2 Ubuntu 22.04
 
-## 1. 课程来源与提交规范
+> **说明**：本目录为实验 2A 的开发、复现与证据归档仓库；最终提交给课程网站的未加密 ZIP 包由 `scripts/package-submission.py` 按课件 P3 规范自动生成（提交包内自动排除本 `README.md` 与 `.git`）。
 
-- **课程**：《软件与系统安全》（中国科学院大学 UCAS，实验 2A & 2B 讲解，刘鹏，2026/11/26）
-- **原始课件**：`../实验 2 讲解 2026.pdf`（第 1–75 页为实验 2A）
-- **截止时间**：`2026-12-10 23:55`（北京时间 UTC+8）
-- **提交规范**：仅未加密 ZIP，顶层文件夹 `姓名_学号_EX2A`，内含：
-  1. `姓名_学号_ex2A_src/`
-  2. `姓名_学号_ex2A_play.mp4`
-  3. `姓名_学号_ex2A_report.pdf`（或 `.docx`，正文 ≥4 页，内含开源仓库链接）
+## 目录结构与作用
 
-## 2. 实验环境摘要
+| 目录 | 作用 | 开发时放什么 |
+| --- | --- | --- |
+| `challenges/` | **开发主目录**（8 道实验题，分 `basic/`、`medium/`、`advanced/`） | 每题的二进制、原始 C 源码、`notes.md` 及你后续编写的验证脚本 |
+| `evidence/` | **实测证据库**（集中归档，不再散落各题） | WSL 环境快照 `env-snapshot.txt`、各题 `checksec.txt`、运行日志、截图与总索引 `index.md` |
+| `docs/` | **课程规范与过程文档** | 课件基线 `course-baseline.md`、环境清单 `environment.md`、视频分镜 `video-storyboard.md`、提交检查清单 `submission-checklist.md` |
+| `deliverables/` | **最终交付物** | 报告源稿 `report.md`、导出的 PDF/DOCX、录制的演示视频与最终提交 ZIP |
+| `scripts/` | **自动化工具脚本** | `verify-env.sh`（环境复核）、`export-report.py`（导出 PDF/DOCX）、`package-submission.py`（合规打包与校验） |
 
-- **环境**：WSL2 Ubuntu 22.04 LTS (`Linux 6.6.87.2-microsoft-standard-WSL2 x86_64`)，ASLR = `2`
-- **核心工具**：`gcc 11.4.0`（支持 `-m32`）、`gdb 12.1`、`Python 3.10.12`、`pwntools 4.15.1`、`ROPgadget v7.7`、`checksec v2.4.0`、glibc `2.35`（32/64 位）
-- **可选增强工具**：`pwndbg`、`one_gadget`（未安装，非本实验必需，详见 `docs/environment_inventory.md`）
+## 8 道实验题总览
 
-## 3. 8 道样例总览
-
-| 编号 | 分类 | 题目名称 | 目录 | 来源 |
+| 编号 | 层次 | 题目 | 开发目录 | 证据目录 |
 | --- | --- | --- | --- | --- |
-| EX2A-01 | 基础 ROP | `ret2text` (`bamboofox-ret2text`) | `src/basic/01_ret2text/` | CTF-wiki `basic-rop` |
-| EX2A-02 | 基础 ROP | `ret2shellcode` | `src/basic/02_ret2shellcode/` | CTF-wiki `basic-rop` |
-| EX2A-03 | 基础 ROP | `ret2syscall` (`bamboofox-ret2syscall/rop`) | `src/basic/03_ret2syscall/` | CTF-wiki `basic-rop` |
-| EX2A-04 | 基础 ROP | `ret2libc1` | `src/basic/04_ret2libc1/` | CTF-wiki `basic-rop` |
-| EX2A-05 | 基础 ROP | `ret2libc2`（双方案） | `src/basic/05_ret2libc2/` | CTF-wiki `basic-rop` |
-| EX2A-06 | 基础 ROP | `ret2libc3` | `src/basic/06_ret2libc3/` | CTF-wiki `basic-rop` |
-| EX2A-07 | 中级 ROP | `ret2csu` (`level5`) | `src/medium/07_ret2csu_level5/` | CTF-wiki `medium-rop` |
-| EX2A-08 | 高级 ROP | `SROP` (`smallest`) | `src/advanced/08_srop_smallest/` | CTF-wiki `advanced-rop` |
+| EX2A-01 | 基础 | `ret2text` | `challenges/basic/01-ret2text/` | `evidence/01-ret2text/` |
+| EX2A-02 | 基础 | `ret2shellcode` | `challenges/basic/02-ret2shellcode/` | `evidence/02-ret2shellcode/` |
+| EX2A-03 | 基础 | `ret2syscall` (`rop`) | `challenges/basic/03-ret2syscall/` | `evidence/03-ret2syscall/` |
+| EX2A-04 | 基础 | `ret2libc1` | `challenges/basic/04-ret2libc1/` | `evidence/04-ret2libc1/` |
+| EX2A-05 | 基础 | `ret2libc2` | `challenges/basic/05-ret2libc2/` | `evidence/05-ret2libc2/` |
+| EX2A-06 | 基础 | `ret2libc3` | `challenges/basic/06-ret2libc3/` | `evidence/06-ret2libc3/` |
+| EX2A-07 | 中级 | `ret2csu` (`level5`) | `challenges/medium/07-ret2csu-level5/` | `evidence/07-ret2csu-level5/` |
+| EX2A-08 | 高级 | `SROP` (`smallest`) | `challenges/advanced/08-srop-smallest/` | `evidence/08-srop-smallest/` |
 
-## 4. 目录与文档索引
+## 常用命令
 
-- `docs/course_requirements_baseline.md` — 原始课件要求逐字核对基线表
-- `docs/environment_inventory.md` — WSL Ubuntu 22.04 环境与工具核验清单
-- `docs/evidence_index.md` — 8 道样例 SHA256、防护项、运行日志与验收索引
-- `docs/submission_checklist.md` — 最终提交前逐项检查清单
-- `scripts/verify_env.sh` — 环境一键复核脚本
-- `scripts/verify_all_pwn.sh` — 8 道样例自动化 getshell 回归验证脚本
-- `scripts/build_submission_zip.py` — 按课件规范生成并校验未加密提交 ZIP
-- `report/` — 实验报告 Markdown 源稿与导出 PDF/DOCX
-- `video/` — 演示视频分镜稿与终端自动演示脚本
+```powershell
+# 1. 在 WSL Ubuntu 22.04 复核实验环境（纯英文路径，无编码问题）
+wsl -d Ubuntu-22.04 -- bash /mnt/e/users/VScodeProject/C++/UCAS-2026-Fall_Software-and-system-security/lab2a-rop/scripts/verify-env.sh
+
+# 2. 从 deliverables/report.md 导出 PDF + DOCX 并校验页数 >= 4
+python .\scripts\export-report.py
+
+# 3. 演练 EX2A 合规打包与未加密 ZIP 校验（正式提交时去掉 --dry-run 并填入 --video）
+python .\scripts\package-submission.py --name "你的姓名" --id "你的学号" --dry-run
+```

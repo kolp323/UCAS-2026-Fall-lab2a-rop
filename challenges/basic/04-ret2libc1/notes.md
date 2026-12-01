@@ -12,7 +12,7 @@
 ## 2. 环境与 `checksec` 实测基线
 
 - **环境**：WSL2 Ubuntu 22.04 / `Linux 6.6.87.2-microsoft-standard-WSL2 x86_64` / glibc `2.35`（`/lib32/libc.so.6`）/ ASLR = `2`
-- **二进制属性**（来自 `evidence/checksec.txt`）：
+- **二进制属性**（来自 `evidence/04-ret2libc1/checksec.txt`）：
   - 格式：`ELF 32-bit LSB executable, Intel 80386, dynamically linked, with debug_info, not stripped`
   - **RELRO**：`Partial RELRO`
   - **Stack Canary**：`No canary found`
@@ -49,6 +49,6 @@
 - **课件要求核对**：已对照课件 P4、P39–P48 及 Notion 任务要求独立核实（与 `ret2libc2`/`ret2libc3` 分别建档）。
 - **学生实测状态**：`待学生独立复现并填入`
   - 脚本路径：`待填入`
-  - 运行日志路径：`evidence/待填入`
+  - 运行日志路径：`evidence/04-ret2libc1/待填入`
   - 截图 / 录屏编号：`待填入`
   - 学生复核结论与日期：`待复核`
