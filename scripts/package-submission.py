@@ -33,6 +33,7 @@ import fitz  # PyMuPDF
 EXCLUDED_NAMES = {
     ".git",
     ".gitignore",
+    ".gitkeep",
     "__pycache__",
     "README.md",
     "readme.md",

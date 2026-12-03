@@ -1,0 +1,10 @@
+[x] Starting local process './ret2text'
+[+] Starting local process './ret2text': pid 189
+[x] Receiving all data
+[x] Receiving all data: 0B
+[x] Receiving all data: 55B
+[x] Receiving all data: 88B
+[+] Receiving all data: Done (88B)
+[*] Stopped process './ret2text' (pid 189)
+There is something amazing here, do you know anything?
+Maybe I will tell you next time !
