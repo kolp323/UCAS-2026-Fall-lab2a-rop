@@ -9,10 +9,14 @@ core.*
 # GDB / debugging artifacts
 .gdb_history
 peda-session-*.txt
+trace.log
 
 # Build / staging / temporary files
 dist/
 build_submission/
+deliverables/*_EX2A/
+deliverables/*.zip
+deliverables/*.mp4
 *_DRYRUN.zip
 *.raw.pdf
 *.tmp.pdf

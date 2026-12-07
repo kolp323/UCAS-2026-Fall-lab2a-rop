@@ -1,0 +1,79 @@
+% !TEX root = ../main.tex
+
+\section{ret2csu 实验（level5）}
+\label{sec:level5_csu}
+
+\subsection{程序分析与栈帧偏移}
+
+第 7 题的目标程序 \texttt{level5} 为 64 位动态链接 ELF。使用 \texttt{checksec} 与 \texttt{objdump} 查看其编译属性和反汇编结果（图~\ref{fig:07_check_vuln}）：程序为 \texttt{amd64} 小端序，开启了 NX 与 Partial RELRO，未启用 Canary 和 PIE（加载基址固定在 \texttt{0x400000}）。结合源码 \texttt{level5.c} 可以看到，\texttt{main()} 打印 \texttt{"Hello, World\textbackslash n"} 后调用 \texttt{vulnerable\_function()}，而后者只分配了 128 字节局部缓冲区 \texttt{char buf[128]}（反汇编对应 \texttt{lea rax, [rbp-0x80]}），却调用 \texttt{read(STDIN\_FILENO, buf, 512)}（\texttt{edx = 0x200}）读入数据。加上 64 位栈帧中 8 字节的 Saved \texttt{RBP}，缓冲区到返回地址 Saved \texttt{RIP} 的偏移为 $\texttt{0x80} + 8 = \texttt{0x88}$（136 字节）。
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.38\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig/fig07_checksec.png}
+    \caption{\texttt{level5} 保护属性检查}
+    \label{fig:07_checksec}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.58\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig/fig07_vuln.png}
+    \caption{\texttt{vulnerable\_function} 反汇编}
+    \label{fig:07_vuln}
+  \end{subfigure}
+  \caption{\texttt{level5} 基础保护检查与栈帧偏移确认}
+  \label{fig:07_check_vuln}
+\end{figure}
+
+与前六题的 32 位程序不同，x86-64 System V ABI 下前六个参数依次经由 \texttt{rdi}、\texttt{rsi}、\texttt{rdx}、\texttt{rcx}、\texttt{r8}、\texttt{r9} 传递，不再通过栈直接压参。由于 \texttt{level5} 自身代码量较小，主程序中缺少单独设置第三参数 \texttt{rdx} 的短指令序列（如 \texttt{pop rdx; ret}），因此在构造 \texttt{write(1, buf, 8)} 或 \texttt{read(0, buf, 16)} 这类三参数调用时，需要借助程序自带的通用初始化函数来完成寄存器赋值。
+
+\subsection{\texttt{\_\_libc\_csu\_init} 片段分析}
+
+该样本由较早版本的 GCC/glibc 链接生成，二进制中默认包含运行期初始化函数 \texttt{\_\_libc\_csu\_init}，原本用于在 \texttt{main()} 执行前遍历 \texttt{.init\_array} 构造函数表并传入三个参数。反汇编该函数（图~\ref{fig:07_csu}）可以看到两段可配合使用的指令区间：
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.82\textwidth]{fig/fig07_csu.png}
+  \caption{\texttt{\_\_libc\_csu\_init} 反汇编片段（\texttt{0x400600} 与 \texttt{0x40061a} 两段互补指令）}
+  \label{fig:07_csu}
+\end{figure}
+
+从 \texttt{0x40061a} 开始的尾声片段会从栈上依次弹出 \texttt{rbx}、\texttt{rbp}、\texttt{r12}、\texttt{r13}、\texttt{r14}、\texttt{r15} 六个寄存器并执行 \texttt{ret}；紧接着跳转到上方 \texttt{0x400600} 处，指令会把刚才准备好的寄存器搬运到参数位置并发起调用：
+\[
+\texttt{r15d} \rightarrow \texttt{edi}\ (\text{参数 1}),\quad
+\texttt{r14} \rightarrow \texttt{rsi}\ (\text{参数 2}),\quad
+\texttt{r13} \rightarrow \texttt{rdx}\ (\text{参数 3}),\quad
+\texttt{call QWORD PTR [r12 + rbx*8]}
+\]
+
+调用返回后，循环末尾会执行 \texttt{add rbx, 1; cmp rbx, rbp; jne 0x400600}。因此只需在第一段预先令 \texttt{rbx = 0}、\texttt{rbp = 1}，执行一次调用后 \texttt{rbx} 自增为 1，恰好与 \texttt{rbp} 相等，循环随即结束，程序顺着 \texttt{0x400616} 继续执行 \texttt{add rsp, 8} 以及 6 条 \texttt{pop}（共跳过 $8 + 6 \times 8 = 56$ 字节，即 \texttt{0x38} 字节），最后通过 \texttt{ret} 进入下一阶段入口。
+
+实际调试时，这段通用片段有两个很关键的约束需要留意。第一，\texttt{0x400606} 处执行的是 32 位传送 \texttt{mov edi, r15d}，写入 \texttt{edi} 会将 \texttt{rdi} 的高 32 位清零；这意味着第一参数只能传入低 32 位范围内的值（例如文件描述符 \texttt{0}/\texttt{1}，或者 No PIE 程序位于 \texttt{0x601xxx} 处的 \texttt{.bss} 地址），而无法直接传入位于高地址空间的 64 位共享库指针。第二，\texttt{call QWORD PTR [r12 + rbx*8]} 带有一层内存间接寻址，\texttt{r12} 里放的不能是目标函数本身的地址，而必须是“存放目标函数地址的指针位置”——这正是下一节结合 GOT 表与 \texttt{.bss} 段设计多阶段流程的直接原因。
+
+\subsection{三阶段地址解析与运行结果}
+
+在动态链接的 ELF 程序中，外部库函数的调用采用 \texttt{.plt}（过程链接表，位于代码段）$\rightarrow$ \texttt{.got.plt}（全局偏移表，位于可读写数据段）$\rightarrow$ 共享库函数体的两级间接寻址机制：程序调用外部函数时先跳转至对应的 \texttt{@plt} 桩代码，再经由 \texttt{jmp [got\_entry]} 间接读取 \texttt{.got.plt} 中记录的真实运行时地址并转入共享库执行。由于 \texttt{main()} 在进入 \texttt{vulnerable\_function()} 之前已经调用过一次 \texttt{write()}，动态链接器此时已完成符号解析，\texttt{write@got} 表项中保存的正是本进程 \texttt{libc} 中 \texttt{write} 函数的运行时虚拟地址。因此，一方面可通过 \texttt{write(1, write@got, 8)} 直接读出该 8 字节运行时指针以推算 \texttt{libc} 基址，另一方面由于 \texttt{call QWORD PTR [r12 + rbx*8]} 本身执行一次内存解引用，将 \texttt{write@got} 或 \texttt{read@got} 传入 \texttt{r12} 即可直接完成对应库函数的间接调用。
+
+基于上述规律，验证脚本 \texttt{exp\_ret2csu.py} 将 \texttt{\_\_libc\_csu\_init} 的两段指令封装为统一接口 \texttt{csu(r12, r13, r14, r15, ret\_addr)}，并在每次调用结束后令程序返回 \texttt{main} 入口以重新触发读入流程，整个过程分为三个阶段：
+
+\begin{enumerate}
+  \item \textbf{第一阶段（获取运行库基址）}：令 \texttt{r12 = write@got}、参数依次设为 \texttt{(1, write@got, 8)}，调用 \texttt{write(1, write@got, 8)} 输出 8 字节运行时地址；用该地址减去本机 64 位运行库（\path{/usr/lib/x86_64-linux-gnu/libc.so.6}，glibc 2.35）中 \texttt{write} 的静态符号偏移，得到当前进程的 \texttt{libc} 加载基址以及目标库函数的运行时入口。
+  \item \textbf{第二阶段（写入 \texttt{.bss} 指针槽与参数）}：由于待调用的库函数并不在主程序的 GOT 表中，无法直接提供给 \texttt{call [r12 + rbx*8]}，且前文提到的 \texttt{mov edi, r15d} 仅保留低 32 位参数，因此借助 \texttt{read@got} 调用 \texttt{read(0, bss\_base, 16)}，将 8 字节函数运行时地址与紧随其后的参数字符串写入固定低地址的 \texttt{.bss} 段（\texttt{bss\_base} 作为函数指针槽，\texttt{bss\_base + 8} 存放参数数据）。
+  \item \textbf{第三阶段（间接调用验证）}：将 \texttt{r12} 指向 \texttt{bss\_base}、第一参数 \texttt{r15} 设为低 32 位可完整表示的 \texttt{bss\_base + 8}、其余两个参数置 \texttt{0}，通过 \texttt{csu()} 完成最终间接调用。
+\end{enumerate}
+
+在 WSL2 环境下执行 \texttt{python3 ./exp\_ret2csu.py} 的实测输出如图~\ref{fig:07_result} 所示。脚本正确读出了随机化后的 64 位共享库函数地址（图中示例为 \texttt{0x7961018eafc0}），并在完成三阶段调用后正常返回目录列举结果，验证了 \texttt{OFFSET = 0x88} 与 \texttt{\_\_libc\_csu\_init} 寄存器映射关系的准确性。
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.78\textwidth]{fig/fig07_result.png}
+  \caption{\texttt{exp\_ret2csu.py} 运行验证结果（64 位共享库地址解析与执行反馈）}
+  \label{fig:07_result}
+\end{figure}
+
+\subsection{小结}
+
+与 32 位实验相比，\texttt{level5} 集中体现了 64 位 System V ABI 寄存器传参带来的分析思路变化：当主程序缺少直接设置寄存器的短指令序列时，早期运行期初始化代码 \texttt{\_\_libc\_csu\_init} 提供了通用的三参数控制路径，但其 32 位截断（\texttt{edi}）与内存间接寻址特性仍要求借助 GOT 与 \texttt{.bss} 分阶段完成地址解析。
+
+从系统防护演进的角度看，这一机制已受到现代工具链的针对性约束：自 \textbf{glibc 2.34} 起，上游重构了程序启动流程，不再向\textbf{新编译链接}的可执行文件中静态并入 \texttt{\_\_libc\_csu\_init} 启动例程，从而在新构建的二进制中消除了此类通用初始化代码片段。需要区分的是，该变化发生在编译链接阶段，并不会改变历史预编译二进制已有的代码段内容——本实验的 \texttt{level5} 由早期工具链预先生成，其 \texttt{.text} 段中仍保留着 \texttt{\_\_libc\_csu\_init} 指令，因此即便在本机 glibc 2.35 运行库环境下，该片段依然存在并可被观察到。若进一步结合 PIE、Stack Canary、Full RELRO 以及硬件级控制流完整性机制（如图~\ref{fig:07_result} 中本机 \texttt{libc.so.6} 已启用的 Intel CET 间接分支追踪 IBT 与影子栈 SHSTK），可有效阻断返回地址篡改与非预期目标的间接调用。

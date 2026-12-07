@@ -1,0 +1,57 @@
+\section{实验概述与环境基线}
+
+\subsection{实验目标与方法主线}
+
+本实验围绕 Linux x86（32 位）与 x86-64（64 位）ELF 可执行程序中的栈缓冲区溢出问题展开，按照保护机制逐步收紧、目标环境逐步受限的演进路线，完成从基础 6 题（\texttt{ret2text}、\texttt{ret2shellcode}、\texttt{ret2syscall}、\texttt{ret2libc1}--\texttt{ret2libc3}）到中级（\texttt{ret2csu / level5}）与高级（\texttt{SROP / smallest}）共 8 个经典样本的机理分析、动静态调试与验证。
+
+实验中重点分析并比较不同调用约定（IA-32 \texttt{cdecl} 栈传参与 x86-64 System V 寄存器传参）、动态链接延迟绑定（PLT/GOT）、地址空间布局随机化（ASLR）以及现代内核与工具链机制（Linux 5.8+ \texttt{READ\_IMPLIES\_EXEC} 收紧、glibc 2.34+ 不再静态并入 \texttt{\_\_libc\_csu\_init} 等）对程序运行行为的实际影响。全部脚本、样本说明与实测材料已托管于公开仓库 \url{https://github.com/kolp323/UCAS-2026-Fall-lab2a-rop}。
+
+\subsection{实验运行环境}
+
+全部实验均在 WSL2 Ubuntu 22.04 环境下完成，具体配置如表~\ref{tab:env} 所示。
+
+\begin{table}[H]
+\centering
+\caption{本地实验环境基线配置}
+\label{tab:env}
+\begin{tabular}{ll}
+\toprule
+\textbf{环境项} & \textbf{实测版本 / 配置} \\
+\midrule
+操作系统 & Ubuntu 22.04 LTS（WSL2，用户 \texttt{kolp}） \\
+Linux 内核版本 & \texttt{6.6.87.2-microsoft-standard-WSL2} \\
+C 运行库（32 / 64 位） & glibc 2.35（\path{/lib32/libc.so.6}、\path{/usr/lib/x86_64-linux-gnu/libc.so.6}） \\
+系统 ASLR 状态 & \path{/proc/sys/kernel/randomize_va_space} \texttt{= 2}（完全开启） \\
+主要分析工具 & \texttt{gdb}、\texttt{objdump}、\texttt{readelf}、\texttt{strings}、\texttt{ROPgadget}、\texttt{checksec}、\texttt{pwntools} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{8 题保护机制与验证概览}
+
+在开展逐题分析前，先通过 \texttt{checksec} 与 \texttt{readelf} 统一建立 8 个样本的架构、链接方式及编译保护基线，如表~\ref{tab:overview} 所示。
+
+\begin{table}[H]
+\centering
+\caption{实验 2A 全部 8 题样本特征与实测状态总览}
+\label{tab:overview}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{cllllllc}
+\toprule
+\textbf{编号} & \textbf{题目（二进制）} & \textbf{层次} & \textbf{架构 / 链接} & \textbf{NX / 栈权限} & \textbf{PIE 基址} & \textbf{核心机理要点} & \textbf{状态} \\
+\midrule
+01 & \texttt{ret2text} & 基础 & i386 / 动态 & NX enabled & No (\texttt{0x08048000}) & 复用 \texttt{.text} 已有调用片段 & 通过 \\
+02 & \texttt{ret2shellcode} & 基础 & i386 / 动态 & \texttt{GNU\_STACK RWE}$^*$ & No (\texttt{0x08048000}) & \texttt{.bss} 权限现代内核双向对照 & 通过 \\
+03 & \texttt{ret2syscall} (\texttt{rop}) & 基础 & i386 / 静态 & NX enabled & No (\texttt{0x08048000}) & \texttt{pop;ret} 与 \texttt{int 0x80} ABI & 通过 \\
+04 & \texttt{ret2libc1} & 基础 & i386 / 动态 & NX enabled & No (\texttt{0x08048000}) & \texttt{system@plt} 与 \texttt{cdecl} 栈传参 & 通过 \\
+05 & \texttt{ret2libc2} & 基础 & i386 / 动态 & NX enabled & No (\texttt{0x08048000}) & \texttt{.bss} 写入与 \texttt{pop;ret} 栈平衡 & 通过 \\
+06 & \texttt{ret2libc3} & 基础 & i386 / 动态 & NX enabled & No (\texttt{0x08048000}) & GOT 延迟绑定与 ASLR 基址还原 & 通过 \\
+07 & \texttt{ret2csu} (\texttt{level5}) & 中级 & amd64 / 动态 & NX enabled & No (\texttt{0x400000}) & \texttt{\_\_libc\_csu\_init} 通用传参 & 通过 \\
+08 & \texttt{SROP} (\texttt{smallest}) & 高级 & amd64 / 无库 & NX enabled & No (\texttt{0x400000}) & \texttt{rt\_sigreturn} 信号帧恢复 & 通过 \\
+\bottomrule
+\end{tabular}
+\vspace{0.1cm}
+
+{\footnotesize $^*$ 注：8 个样本均未开启 Stack Canary（\texttt{No Canary}）；第 02 题在 Linux 6.6 下默认 \texttt{.bss} 为 \texttt{rw-p}，详见第~\ref{sec:ret2shellcode} 节双向对照。}
+\end{table}

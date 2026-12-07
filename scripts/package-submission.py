@@ -37,12 +37,14 @@ EXCLUDED_NAMES = {
     "__pycache__",
     "README.md",
     "readme.md",
+    "paste_image",
+    "assets",
     ".DS_Store",
     "Thumbs.db",
     ".gdb_history",
 }
 
-EXCLUDED_SUFFIXES = {".tmp", ".bak", ".pyc", ".pyo", ".idb", ".i64"}
+EXCLUDED_SUFFIXES = {".tmp", ".bak", ".pyc", ".pyo", ".idb", ".i64", ".log"}
 
 
 def sha256_file(path: Path) -> str:
@@ -149,6 +151,12 @@ def build_zip(
     if not src_root.exists():
         raise SystemExit(f"ERROR: Challenge directory not found: {src_root}")
 
+    if video_path is None:
+        for candidate in (out_dir / video_filename, out_dir / root_folder / video_filename):
+            if candidate.exists():
+                video_path = candidate
+                break
+
     if video_path is None or not video_path.exists():
         if not dry_run:
             raise SystemExit(
@@ -206,7 +214,7 @@ def main() -> None:
     parser.add_argument(
         "--report",
         type=Path,
-        default=default_root / "deliverables" / "lab2A-report-draft.pdf",
+        default=default_root / "deliverables" / "朱首赫_2023K8009906029_ex2A_report.pdf",
         help="Path to final .pdf or .docx report",
     )
     parser.add_argument("--video", type=Path, default=None, help="Path to final ex2A_play.mp4")

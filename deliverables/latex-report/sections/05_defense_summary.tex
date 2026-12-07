@@ -1,0 +1,51 @@
+% !TEX root = ../main.tex
+
+\section{防护机制演进、调试复盘与实验总结}
+
+\subsection{现代二进制与内核防护机制演进对照}
+
+回顾全部 8 个实验样本的递进过程可以看到，栈缓冲区安全问题与系统防护措施之间呈现出清晰的层次化演进脉络：当数据页执行权限被关闭后，分析重心从直接执行注入代码转向复用程序既有代码与动态库函数；当随机化与 64 位寄存器传参引入后，控制流构造进一步依赖动态链接元数据（PLT/GOT）、运行期初始化片段乃至操作系统内核的信号恢复接口。与之对应，现代 Linux 与工具链已在编译器、链接器、内核与 CPU 硬件四个层面构建了纵深防御体系。表~\ref{tab:defense_matrix} 将本实验涉及的核心防护机制、作用层级与对应样本进行了系统汇总。
+
+\begin{table}[H]
+  \centering
+  \caption{本实验关联的二进制、内核与硬件防护机制演进对照}
+  \label{tab:defense_matrix}
+  \footnotesize
+  \begin{tabular}{>{\raggedright\arraybackslash}p{2.9cm}>{\raggedright\arraybackslash}p{1.7cm}>{\raggedright\arraybackslash}p{2.8cm}>{\raggedright\arraybackslash}p{7.9cm}}
+    \toprule
+    \textbf{防护机制} & \textbf{所属层级} & \textbf{关联实验样本} & \textbf{核心防护机理与局限性说明} \\
+    \midrule
+    NX / DEP（\texttt{W\^{}X}） & 硬件 / 内核 & \texttt{ret2shellcode}（第~\ref{sec:ret2shellcode} 节）及 01、03--08 题 & 通过页表不可执行位阻止栈、堆与 \texttt{.bss} 等可写数据页被 CPU 取指执行；但无法单独阻止复用已有 \texttt{.text} 代码段或共享库指令。 \\
+    \addlinespace[3pt]
+    Linux 5.8+ \texttt{READ\_IMPLIES\_EXEC} 收紧 & 操作系统内核 & \texttt{ret2shellcode}（表~\ref{tab:exp02_cmp}） & 内核不再因 \texttt{PT\_GNU\_STACK} 带有 \texttt{RWE} 标志而连带赋予数据段可执行权限，严格依据各 \texttt{PT\_LOAD} 段自身属性映射页权限，消除了旧版兼容策略带来的隐式可执行区。 \\
+    \addlinespace[3pt]
+    Stack Canary（栈金丝雀） & 编译器 & 01--07 题（C 编译样本） & 在局部缓冲区与保存的帧指针/返回地址之间插入随机校验字并在函数返回前核验，可直接阻断连续栈溢出对返回地址的覆盖；但在存在任意地址读或越界写时仍需配合其他防护。 \\
+    \addlinespace[3pt]
+    PIE 与 ASLR & 编译器 / 内核 & 01--08 题（尤其 \texttt{ret2libc3}、\texttt{level5}、\texttt{smallest}） & ASLR 随机化栈、堆与共享库基址，PIE 进一步将主程序 \texttt{.text}/\texttt{.plt}/\texttt{.got}/\texttt{.bss} 同步随机化，消除 \texttt{0x08048000}/\texttt{0x400000} 等固定地址前提。 \\
+    \addlinespace[3pt]
+    Partial / Full RELRO & 链接器 / 装载器 & \texttt{ret2libc3}、\texttt{level5} & Partial RELRO 调整段布局保护重定位元数据；Full RELRO 在程序启动阶段完成全部符号绑定并将 \texttt{.got.plt} 设为只读，消除运行期篡改 GOT 的风险，但只读获取已解析地址仍需依赖 PIE 隐蔽表项位置。 \\
+    \addlinespace[3pt]
+    glibc 2.34+ 取消静态并入 \texttt{\_\_libc\_csu\_init} & 运行库 / 工具链 & \texttt{level5}（第~\ref{sec:level5_csu} 节） & 新编译链接的可执行文件不再静态并入 \texttt{\_\_libc\_csu\_init} 启动例程，从源头消除了新建 64 位二进制中的通用三参数传参路径，但不改变历史预编译样本既有的代码段。 \\
+    \addlinespace[3pt]
+    硬件 CFI（Intel CET）与信号帧校验 & CPU 硬件 / 内核 & \texttt{ret2syscall}、\texttt{level5}、\texttt{smallest}（第~\ref{sec:smallest_srop} 节） & 在硬件、内核与用户态共同支持并启用时，Intel CET 通过影子栈（SHSTK）核验返回地址一致性、以 IBT 约束间接跳转目标；内核侧的信号投递计数或 Signal Frame Canary 等研究性方案可约束缺乏来源凭证的 \texttt{rt\_sigreturn} 调用（主流 Linux 内核默认未启用）。 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+从表~\ref{tab:defense_matrix} 可以看出，任何单一防护机制都存在明确的边界：仅开启 NX 无法约束基于已有指令片段的控制流拼接；仅开启系统级 ASLR 而未编译 PIE，仍会暴露主程序的固定代码段、PLT/GOT 表项以及 \texttt{.bss} 可写地址（如 \texttt{ret2libc3} 与 \texttt{level5} 所示）。只有将编译期加固（Canary、PIE、Full RELRO）、内核安全策略（严格 \texttt{W\^{}X}、ASLR）与硬件级控制流完整性（CET）协同启用，才能形成闭环防护。
+
+\subsection{实验过程关键排障复盘}
+
+在整个实验的动静态分析与脚本验证过程中，以下三条实操排障经验最具有复用价值：
+
+\begin{enumerate}
+  \item \textbf{栈帧偏移坚持以动态调试实测为准，避免仅凭源码静态估算}：在 \texttt{ret2text} 等 32 位样本中，源码声明的局部数组为 \texttt{char buf[100]}，但 GCC 在 \texttt{main()} 入口插入了 \texttt{and \$0xfffffff0, \%esp} 用于 16 字节栈对齐，使得真实栈帧布局与静态推算存在偏差。通过在 GDB 中于输入函数调用点断下，实测 \texttt{ebp} 与缓冲区首地址并按 $\texttt{ebp} - \texttt{\&buf} + 4$ 精确求得 112 字节偏移，以及在 64 位 \texttt{level5} 中结合反汇编指令 \texttt{lea rax, [rbp-0x80]} 核对得到 \texttt{0x88} 偏移，能够一次性定位准确栈距。
+  \item \textbf{严格区分 ELF 文件偏移、运行期虚拟地址与本机共享库版本}：在复现 \texttt{ret2syscall} 与 \texttt{ret2libc1} 时，\texttt{strings -tx} 给出的 \texttt{0x76408} 与 \texttt{0x720} 均为目标字符串在 ELF 文件中的相对偏移，直接传入会导致访存异常，必须对照 \texttt{readelf -l} 的 \texttt{PT\_LOAD} 映射关系叠加基址 \texttt{0x08048000}，换算为虚拟地址 \texttt{0x080be408} 与 \texttt{0x08048720}。同样，在 \texttt{ret2libc3} 与 \texttt{level5} 中，应先用 \texttt{ldd} 确认进程实际装载的本机运行库路径（\path{/lib32/libc.so.6} 与 \path{/usr/lib/x86_64-linux-gnu/libc.so.6}，glibc 2.35），再以该库文件计算符号偏移，确保 ASLR 环境下的基址推算与运行环境严格一致。
+  \item \textbf{遇到跨版本内核行为差异时，用受控对照实验完成归因}：在 WSL2 Linux 6.6 环境下运行 \texttt{ret2shellcode} 原版程序触发 \texttt{SIGSEGV (-11)} 时，并未止步于现象表面，而是结合 \texttt{readelf -l} 与 GDB 进程内存映射定位到 Linux 5.8+ 收紧 \texttt{elf\_read\_implies\_exec} 后 \texttt{0x0804a000} 页保持 \texttt{rw-p} 的根因；随后在不改动原样本的前提下，仅修改对照副本偏移 \texttt{0xac} 处 1 字节段标志（\texttt{6} $\rightarrow$ \texttt{7}）形成单一变量对照（表~\ref{tab:exp02_cmp}），从正反两个方向验证了页级执行权限的决定性作用。
+\end{enumerate}
+
+\subsection{实验总结}
+
+本次实验在开启完全 ASLR 的 WSL2 Linux 6.6（glibc 2.35）环境下，完整复现并剖析了从 32 位基础栈溢出（01--06）到 64 位通用初始化片段（07 \texttt{level5}）与极简 ELF 信号帧恢复（08 \texttt{smallest}）的全部 8 个样本。
+
+通过逐题推进与动静态交叉验证，不仅掌握了 \texttt{gdb}、\texttt{objdump}、\texttt{readelf}、\texttt{ROPgadget} 与 \texttt{pwntools} 等分析工具的协同工作流，更重要的是从底层建立了对 ELF 段加载与权限映射、IA-32 \texttt{cdecl} 与 x86-64 System V ABI 调用约定、PLT/GOT 延迟绑定机制以及 Linux 内核 \texttt{rt\_sigreturn} 上下文恢复路径的系统认知。在后续学习中，可在此基础上进一步探索 PIE、Stack Canary 与 Full RELRO 联合开启条件下的安全分析方法、堆内存管理机制安全，以及硬件级控制流完整性（Intel CET）在真实系统中的部署与验证。

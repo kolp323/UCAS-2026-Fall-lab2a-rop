@@ -1,0 +1,79 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage{ctex}
+\usepackage{fancyhdr}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{float}
+\usepackage[table]{xcolor}
+\usepackage{listings}
+\usepackage{multirow}
+\usepackage{diagbox}
+\usepackage{subcaption}
+\usepackage[colorlinks,linkcolor=blue,urlcolor=blue,citecolor=blue]{hyperref} % 用于插入超链接
+
+% 文章页面 margin 设置
+\usepackage[a4paper]{geometry}
+\geometry{top=1in}
+\geometry{bottom=1in}
+\geometry{left=0.75in}
+\geometry{right=0.75in}
+\geometry{marginparwidth=1.75cm}
+
+% 统一行距、段落间距、断行容差与图表标题样式
+\linespread{1.15}\selectfont
+\setlength{\parskip}{2.5pt}
+\setlength{\emergencystretch}{2em}
+\renewcommand{\arraystretch}{1.15}
+\captionsetup{font=small,labelfont=bf}
+\captionsetup[table]{skip=6pt}
+\captionsetup[figure]{skip=6pt}
+
+% 设置页眉
+\setlength{\headheight}{14pt}
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{软件与系统安全 实验 2A}
+% \chead{朱首赫}
+\rhead{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% 代码设置
+\lstset{
+    basicstyle=\ttfamily\small,
+    columns=flexible,
+    extendedchars=false,
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    keywordstyle=\color{blue},
+    commentstyle=\color{green!60!black},
+    stringstyle=\color{red},
+    breaklines=true,
+    frame=single,
+    showstringspaces=false
+}
+
+\begin{document}
+
+\begin{center}
+    \LARGE{\textbf{栈溢出与 ROP 利用}}
+
+    \vspace{0.45cm}
+    \large{姓名：朱首赫} \\
+    \vspace{0.25cm}
+    \large{学号：2023K8009906029} \\
+    \vspace{0.25cm}
+    \normalsize{开源代码仓库：\url{https://github.com/kolp323/UCAS-2026-Fall-lab2a-rop}}
+\end{center}
+
+\vspace{0.2cm}
+\tableofcontents
+\newpage
+
+\input{sections/01_overview_env}
+\input{sections/02_basic_01_06}
+\input{sections/03_adv_07_csu}
+\input{sections/04_adv_08_srop}
+\input{sections/05_defense_summary}
+
+\end{document}

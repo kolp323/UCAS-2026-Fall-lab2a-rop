@@ -1,0 +1,173 @@
+% !TEX root = ../main.tex
+
+\section{基础实验}
+
+前六个实验均基于 32 位 ELF 程序，编译时未启用 Stack Canary 与 PIE（主程序加载基址固定为 \texttt{0x08048000}），但约束条件逐题收紧。本节按照“代码段直接复用 $\rightarrow$ 数据页执行权限对照 $\rightarrow$ 静态系统调用链 $\rightarrow$ 动态链接与 ASLR 应对”的递进脉络，给出各题的核心复现过程与验证结果。
+
+\subsection{ret2text}
+
+\texttt{ret2text} 虽开启了 NX，但主程序 \texttt{.text} 段的 \texttt{secure()} 函数内已包含可直接复用的目标调用指令（\texttt{0x0804863a}），因此只需准确覆盖 \texttt{main()} 的返回地址即可完成跳转。尽管源码中局部数组 \texttt{buf} 定义为 100 字节，但通过 GDB 反汇编并在 \texttt{call gets@plt}（\texttt{0x080486ae}）处断下可以看到，GCC 在 \texttt{main()} 入口插入了 16 字节栈对齐指令（\texttt{and \$0xfffffff0, \%esp}），导致静态估算与真实栈帧不一致。结合实测寄存器值 \texttt{ebp = 0xffffaa58} 与 \texttt{\&buf = 0xffffa9ec}，可算出到保存返回地址的精确距离为
+\[
+\texttt{0xffffaa58} - \texttt{0xffffa9ec} + 4 = \texttt{0x70}\ (112\ \text{字节})\text{。}
+\]
+据此配置脚本 \texttt{exp\_ret2text.py} 运行后，程序顺利复用 \texttt{.text} 段指令并输出当前用户身份（图~\ref{fig:exp01}）。
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth,height=8.2cm,keepaspectratio]{fig/fig01_gdb.png}
+    \caption{GDB 在 \texttt{0x080486ae} 测得 \texttt{ebp} 与 \texttt{\&buf}}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig/fig01_result.png}
+    \caption{\texttt{exp\_ret2text.py} 验证输出}
+  \end{subfigure}
+  \caption{\texttt{ret2text} 动态偏移测量与运行结果}\label{fig:exp01}
+\end{figure}
+
+\subsection{ret2shellcode}
+\label{sec:ret2shellcode}
+
+当程序不再提供现成的跳转目标时，\texttt{ret2shellcode} 进一步考察在数据区执行代码的可行性。程序先通过 \texttt{gets(buf)} 读入数据，再经 \texttt{strncpy(buf2, buf, 100)} 复制至 \texttt{.bss} 全局数组 \texttt{buf2}（固定地址 \texttt{0x0804a080}）；GDB 实测 \texttt{ebp = 0xffffaa28}、\texttt{\&buf = 0xffffa9bc}，偏移仍为 \texttt{112} 字节。
+
+然而在当前 WSL2 Linux 6.6 环境下，直接运行原版脚本会触发段错误。查看程序头与内存映射发现，原版 ELF 的 \texttt{GNU\_STACK} 虽为 \texttt{RWE}，但包含 \texttt{.bss} 的数据段 \texttt{PT\_LOAD (0x08049f08)} 标志仅为 \texttt{RW}；自 Linux 5.8 收紧 \texttt{elf\_read\_implies\_exec} 策略后，\texttt{GNU\_STACK} 不再连带赋予数据段执行权限，因而 \texttt{0x0804a000} 页保持 \texttt{rw-p}。为了清晰验证这一内核行为差异，在保持原程序不变的同时，制作对照副本 \texttt{ret2shellcode\_rwx}，仅将数据段程序头标志（文件偏移 \texttt{0xac}）由 \texttt{6 (RW)} 改为 \texttt{7 (RWE)}。两组实测结果见表~\ref{tab:exp02_cmp} 与图~\ref{fig:exp02_orig}--\ref{fig:exp02_rwx}，直观印证了页级可执行权限位对运行结果的决定性影响。
+
+\begin{table}[H]
+  \centering
+  \caption{\texttt{ret2shellcode} 在 Linux 6.6 下的双向对照实测}
+  \label{tab:exp02_cmp}
+  \small
+  \begin{tabular}{lll}
+    \toprule
+    \textbf{对照项} & \textbf{原版 \texttt{ret2shellcode}} & \textbf{对照副本 \texttt{ret2shellcode\_rwx}} \\
+    \midrule
+    偏移 / \texttt{buf2} 地址 & \texttt{112} 字节 / \texttt{0x0804a080} & \texttt{112} 字节 / \texttt{0x0804a080} \\
+    数据段 \texttt{PT\_LOAD} 标志（偏移 \texttt{0xac}） & \texttt{RW}（\texttt{6}） & \texttt{RWE}（\texttt{7}） \\
+    \texttt{0x0804a000}（\texttt{.bss}）运行时页权限 & \texttt{rw-p} & \texttt{rwxp} \\
+    实测结果 & 触发 \texttt{SIGSEGV}（退出码 \texttt{-11}） & 正常执行并输出目录列表 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth,height=7.5cm,keepaspectratio]{fig/fig02_map_orig.png}
+    \caption{原版进程映射：\texttt{0x0804a000} 为 \texttt{rw-p}}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig/fig02_sigsegv.png}
+    \caption{原版跳转至 \texttt{0x0804a080} 触发 \texttt{SIGSEGV (-11)}}
+  \end{subfigure}
+  \caption{\texttt{ret2shellcode} 原版程序在 Linux 6.6 下受硬件 NX 阻断}\label{fig:exp02_orig}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth,height=7.5cm,keepaspectratio]{fig/fig02_map_rwx.png}
+    \caption{对照副本程序头与映射：\texttt{0x0804a000} 为 \texttt{rwxp}}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig/fig02_result_rwx.png}
+    \caption{\texttt{exp\_ret2shellcode\_rwx.py} 验证通过}
+  \end{subfigure}
+  \caption{对照副本赋予 \texttt{.bss} 可执行权限后的验证结果}\label{fig:exp02_rwx}
+\end{figure}
+
+\subsection{ret2syscall}
+
+在数据页不可执行且程序未封装高层调用函数时，\texttt{rop}（32 位静态链接）引入了最基础的指令片段串联思路。由于静态链接打包了大量标准库代码，借助 \texttt{ROPgadget} 可直接检出 IA-32 系统调用所需的全部控制片段：\texttt{pop eax ; ret}（\texttt{0x080bb196}）、\texttt{pop edx ; pop ecx ; pop ebx ; ret}（\texttt{0x0806eb90}）以及陷入内核的 \texttt{int 0x80}（\texttt{0x08049421}）；GDB 实测偏移同样为 \texttt{112} 字节（\texttt{ebp = 0xffffaa78}、\texttt{\&buf = 0xffffaa0c}）。
+
+复现过程中曾出现一处典型排障细节：\texttt{strings -tx ./rop} 返回的 \texttt{0x76408} 是 \texttt{"/bin/sh"} 在 ELF 文件中的相对偏移而非内存虚拟地址，需叠加 \texttt{PT\_LOAD} 加载基址 \texttt{0x08048000} 换算为 \texttt{0x080be408}。修正该地址后，按 \texttt{eax = 0xb}、\texttt{ebx = 0x080be408}、\texttt{ecx = edx = 0} 串联运行 \texttt{exp\_ret2syscall.py}，验证顺利通过（图~\ref{fig:exp03}）。
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth,height=7.2cm,keepaspectratio]{fig/fig03_gadgets.png}
+    \caption{\texttt{ROPgadget} 检索到的寄存器弹出片段}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig/fig03_result.png}
+    \caption{修正字符串虚拟地址后的运行结果}
+  \end{subfigure}
+  \caption{\texttt{ret2syscall} 指令片段检索与运行验证}\label{fig:exp03}
+\end{figure}
+
+\subsection{ret2libc1}
+
+从 \texttt{ret2libc1} 开始，实验样本转为动态链接，不再具备静态链接下丰富的系统调用片段，但主程序仍保留了 \texttt{system@plt}（\texttt{0x08048460}）及 \texttt{.rodata} 中的常量字符串 \texttt{"/bin/sh"}。GDB 在 \texttt{0x0804867e} 测得 \texttt{ebp = 0xffffaa38}、\texttt{\&buf1 = 0xffffa9cc}，偏移为 \texttt{112} 字节；与上一节一致，\texttt{strings -tx} 给出的文件偏移 \texttt{0x720} 需加上加载基址 \texttt{0x08048000}，得到虚拟地址 \texttt{0x08048720}。遵循 IA-32 \texttt{cdecl} 调用约定，在跳转至 \texttt{system@plt} 时于栈顶依次布置 4 字节返回地址占位与 4 字节参数指针，运行 \texttt{exp\_ret2libc1.py} 即可得到图~\ref{fig:exp04} 所示验证结果。
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig/fig04_plt.png}
+    \caption{\texttt{objdump} 查看 \texttt{system@plt} 入口地址}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig/fig04_result.png}
+    \caption{修正虚拟地址后的运行结果}
+  \end{subfigure}
+  \caption{\texttt{ret2libc1} PLT 入口核对与验证输出}\label{fig:exp04}
+\end{figure}
+
+\subsection{ret2libc2}
+
+进一步地，\texttt{ret2libc2} 移除了程序内预置的字符串常量，但保留了 \texttt{gets@plt}（\texttt{0x08048460}）、\texttt{system@plt}（\texttt{0x08048490}）以及位于 \texttt{.bss} 段的固定可写数组 \texttt{buf2}（\texttt{0x0804a080}）；GDB 在 \texttt{0x080486ba} 实测偏移仍为 \texttt{112} 字节（\texttt{ebp = 0xffffaa48}、\texttt{\&buf1 = 0xffffa9dc}）。因此复现分为连续两步：先调用 \texttt{gets@plt} 将所需参数字符串写入 \texttt{buf2}，再通过单参数栈平衡片段 \texttt{pop ebx ; ret}（\texttt{0x0804843d}）清理栈上的旧参数，使栈指针恢复对齐后再转入 \texttt{system@plt}。相比省略清理片段的紧耦合写法，这种显式栈平衡结构更易于扩展到多级调用。运行 \texttt{exp\_ret2libc2.py} 后，两阶段衔接正常并输出当前用户身份（图~\ref{fig:exp05}）。
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig/fig05_plt.png}
+    \caption{\texttt{.plt} 反汇编确认 \texttt{gets@plt} 与 \texttt{system@plt}}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig/fig05_result.png}
+    \caption{\texttt{exp\_ret2libc2.py} 两阶段串联运行结果}
+  \end{subfigure}
+  \caption{\texttt{ret2libc2} PLT 入口采集与验证输出}\label{fig:exp05}
+\end{figure}
+
+\subsection{ret2libc3}
+
+作为基础阶段的最后一题，\texttt{ret2libc3} 既不提供现成字符串，也未直接引用 \texttt{system()}，叠加系统开启完全 ASLR（\texttt{randomize\_va\_space = 2}），每次运行共享库的加载基址都会发生变化。经 \texttt{ldd ./ret2libc3} 核对，程序运行时链接本机 32 位 \texttt{/lib32/libc.so.6}（glibc 2.35，加载基址始终 4KB 页对齐，如图~\ref{fig:exp06}(a) 中的 \texttt{0xf7cde000}）。
+
+虽然库基址随机，但同一版本 \texttt{libc} 内各符号的相对偏移恒定。据此采用两阶段复现流程（偏移 \texttt{112} 字节）：先借助 \texttt{puts@plt} 输出已完成延迟绑定的 \texttt{\_\_libc\_start\_main@got} 运行时地址并返回 \texttt{\_start} 重入程序；随后将其减去本地 \texttt{/lib32/libc.so.6} 中对应符号的静态偏移，得到本次运行的 \texttt{libc\_base}：
+\[
+\texttt{libc\_base} = \texttt{addr}_{\text{runtime}}(\texttt{\_\_libc\_start\_main}) - \texttt{offset}_{\text{libc}}(\texttt{\_\_libc\_start\_main})\text{。}
+\]
+还原出目标函数与字符串的实时地址后，\texttt{exp\_ret2libc3.py} 在第二阶段完成目标调用与验证（图~\ref{fig:exp06}(b)）。至此，基础阶段完整覆盖了 32 位环境下代码复用、内存段权限、静态调用链与动态链接基址推算等核心环节，为后续 64 位深度分析奠定基础。
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig/fig06_ldd.png}
+    \caption{\texttt{ldd} 核对本机 32 位依赖库 \texttt{/lib32/libc.so.6}}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth,height=7.2cm,keepaspectratio]{fig/fig06_result.png}
+    \caption{\texttt{exp\_ret2libc3.py} 两阶段解析与验证结果}
+  \end{subfigure}
+  \caption{\texttt{ret2libc3} 动态依赖检查与 ASLR 环境下运行结果}\label{fig:exp06}
+\end{figure}

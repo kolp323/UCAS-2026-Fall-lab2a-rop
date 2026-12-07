@@ -1,0 +1,97 @@
+% !TEX root = ../main.tex
+
+\section{SROP 实验（smallest）}
+\label{sec:smallest_srop}
+
+\subsection{程序结构与反汇编分析}
+
+第 8 题的目标程序 \texttt{smallest} 是一个 408 字节的 64 位纯汇编 ELF 可执行文件，未链接任何动态共享库，也不包含标准 C 运行时启动代码或 \texttt{.data}/\texttt{.bss} 可写数据段。通过 \texttt{checksec} 与 \texttt{readelf -l} 检查其编译属性和程序头表（图~\ref{fig:08_static}），可以看到样本架构为 \texttt{amd64} 小端序，关闭了 RELRO、Canary 与 PIE（加载基址固定在 \texttt{0x400000}），启用了 NX 保护；全文件仅包含两个程序头：\texttt{PT\_LOAD} 将文件前 \texttt{0xc1} 字节以只读可执行（\texttt{R E}）权限映射到 \texttt{0x400000}，程序入口位于 \texttt{0x4000b0}，而 \texttt{PT\_GNU\_STACK} 将用户栈段权限声明为读写（\texttt{RW}）。
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.38\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig/fig08_checksec.png}
+    \caption{\texttt{smallest} 保护属性检查}
+    \label{fig:08_checksec}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.58\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig/fig08_readelf.png}
+    \caption{\texttt{readelf -l} 程序头与段映射}
+    \label{fig:08_readelf}
+  \end{subfigure}
+  \caption{\texttt{smallest} 的编译保护检查与 ELF 段布局}
+  \label{fig:08_static}
+\end{figure}
+
+使用 \texttt{objdump -d -M intel ./smallest} 反汇编其代码段（图~\ref{fig:08_objdump}），整个程序从 \texttt{0x4000b0} 到 \texttt{0x4000c0} 只有 17 字节机器码，共计 6 条指令：先执行 \texttt{xor rax, rax}（\texttt{0x4000b0}）将 \texttt{rax} 清零，再依次设置 \texttt{mov edx, 0x400}（\texttt{0x4000b3}）、\texttt{mov rsi, rsp}（\texttt{0x4000b8}）与 \texttt{mov rdi, rax}（\texttt{0x4000bb}），随后通过 \texttt{syscall}（\texttt{0x4000be}）发起系统调用，最后由 \texttt{ret}（\texttt{0x4000c0}）从栈顶弹出返回地址。
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.72\textwidth]{fig/fig08_objdump.png}
+  \caption{\texttt{smallest} 完整代码段反汇编（共 6 条指令）}
+  \label{fig:08_objdump}
+\end{figure}
+
+从指令构成来看，这个样本呈现出两方面特点。首先，程序未为局部缓冲区保留独立边界，\texttt{read(0, rsp, 0x400)} 直接向当前栈顶写入最多 1024 字节数据；而紧随 \texttt{syscall} 之后的 \texttt{ret} 指令会从 \texttt{rsp} 处弹出 8 字节并跳转，因此写入栈顶的数据会直接覆盖后续 \texttt{ret} 所读取的返回地址，构成控制流可被重定向的直接成因。其次，代码段完全没有 \texttt{pop rdi; ret} 等常规寄存器加载片段，也没有外部库函数可以复用；不过 \texttt{0x4000b0} 与 \texttt{0x4000b3} 两个入口提供了不同的系统调用语义：从 \texttt{0x4000b0} 进入时会先清零 \texttt{rax}，对应 64 位系统调用 \texttt{read(0, rsp, 0x400)}；若跳过第一条清零指令直接进入 \texttt{0x4000b3}，则会保留先前的 \texttt{rax} 值并通过 \texttt{mov rdi, rax} 将其同步赋给第一参数，例如当 \texttt{rax = 1} 时，同一段指令就会变为 \texttt{write(1, rsp, 0x400)}。
+
+\subsection{Linux 信号恢复机制}
+
+在几乎没有任何 \texttt{pop} 片段的条件下，一次性为多个寄存器赋值的关键在于操作系统内核的信号处理与恢复路径。在 Linux x86-64 中，当内核向用户态进程投递信号时，为了在信号处理函数结束后恢复被中断的执行流，内核会把当前全部硬件上下文（\texttt{ucontext\_t} 及其中的 \texttt{sigcontext}，包含 \texttt{rax}--\texttt{r15}、\texttt{rip}、\texttt{rsp}、\texttt{eflags} 等）完整保存在用户栈上，并在栈顶放置一段返回跳板地址。信号处理函数执行 \texttt{ret} 后，跳板代码将 \texttt{rax} 置为 \texttt{15}（\texttt{0xf}）并执行 \texttt{syscall}，触发 \texttt{rt\_sigreturn} 系统调用；内核随即从当前用户栈顶读取该信号帧结构，一次性把所有寄存器的值恢复到处理器中。
+
+在经典 Linux 实现中，\texttt{rt\_sigreturn} 缺少对信号帧来源的严格认证——内核不会为先前是否真实发生过信号投递保存配对凭证，也不验证栈上 \texttt{ucontext\_t} 是否确由内核自身写入。需要指出的是，这并不意味着内核完全不进行合法性检查：在恢复寄存器状态时，内核仍会校验并规范化段选择子（如 \texttt{cs}、\texttt{ss}）、权限位、\texttt{eflags} 特权标志、FPU/扩展状态格式以及用户空间地址访问合法性，以避免破坏内核隔离边界。即便如此，只要同时满足“用户栈内容可控、代码段存在 \texttt{syscall} 指令、且能够将 \texttt{rax} 置为 \texttt{15}”三个条件，用户态即可借助 \texttt{rt\_sigreturn} 一次性装载全部通用寄存器与指令指针，而无需依赖程序自身提供繁杂的 \texttt{pop} 片段。这种借助信号返回路径恢复整套上下文的方法即 SROP（Sigreturn-Oriented Programming）。
+
+对照 \texttt{smallest} 的 6 条指令，上述三个条件在本实验中均可直接满足：其一，入口 \texttt{0x4000b0} 执行 \texttt{read(0, rsp, 0x400)} 将输入直接写入栈顶，反复返回该入口即可向用户栈写入返回地址序列与信号帧结构；其二，代码段 \texttt{0x4000be} 处自带 \texttt{syscall; ret} 指令对，提供了进入内核态的固定地址；其三，Linux 下 \texttt{read} 系统调用的返回值即为实际读取的字节数并保存在 \texttt{rax} 中，因此只需在对应步骤向标准输入发送恰好 \texttt{15}（\texttt{0xf}）字节数据，即可在不借助任何 \texttt{pop rax} 指令的情况下使 \texttt{rax = 15}，随即由栈上布置的返回地址转入 \texttt{0x4000be} 触发 \texttt{rt\_sigreturn}。
+
+\subsection{实验调试与运行结果}
+
+在动态调试阶段，先通过 GDB 的 \texttt{starti} 命令在程序入口 \texttt{0x4000b0} 处暂停，核对初始指令流与用户栈地址分布（图~\ref{fig:08_gdb}；实测调试会话中初始 \texttt{\$rsp = 0x7fffffffba70}）。结合静态反汇编与运行期观测，表~\ref{tab:smallest_params} 汇总了本实验的关键地址与结构体偏移记录。
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.66\textwidth]{fig/fig08_gdb.png}
+  \caption{GDB 在 \texttt{smallest} 入口 \texttt{0x4000b0} 处的指令与栈区观测}
+  \label{fig:08_gdb}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{\texttt{smallest} 动静态观测关键参数汇总}
+\label{tab:smallest_params}
+\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{4.7cm}>{\raggedright\arraybackslash}p{3.9cm}>{\raggedright\arraybackslash}p{7.2cm}}
+\toprule
+\textbf{参数项} & \textbf{获取方式} & \textbf{实测记录} \\
+\midrule
+程序入口地址（\texttt{start\_addr}） & \texttt{readelf -l} / \texttt{objdump -d} & \texttt{0x4000b0} \\
+无清零入口地址 & \texttt{objdump -d} & \texttt{0x4000b3} \\
+\texttt{syscall} 指令地址 & \texttt{objdump -d} & \texttt{0x4000be} \\
+64 位 \texttt{rt\_sigreturn} 系统调用号 & Linux x86-64 ABI & \texttt{15}（\texttt{0xf}） \\
+运行期实测栈地址示例 & 脚本第一阶段日志 & \texttt{0x7ffcf7192e50} \\
+信号帧及后续参数区偏移 & 脚本运行打印 & \texttt{frame\_len = 0x140}、\texttt{binsh\_off = 0x140}、\newline \texttt{argv\_off = 0x148}、\texttt{envp\_off = 0x158} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+本实验的最终目标是验证在无动态库、无固定可写数据段且开启 \texttt{ASLR = 2} 的条件下，仅依赖 \texttt{smallest} 内置的 6 条指令与内核信号返回机制，通过 \texttt{execve} 系统调用启动交互式 \texttt{/bin/sh} 终端并执行目录查询命令。
+
+整个验证过程分为地址观测与两次信号帧状态切换三个衔接步骤。首先，程序通过将 \texttt{read} 返回值置为 \texttt{1} 并跳转至无清零入口 \texttt{0x4000b3}，将同一段代码转为 \texttt{write(1, rsp, 0x400)} 输出当前栈内存，从而获取开启 ASLR 后的运行时栈基址（实测日志显示 \texttt{0x7ffcf7192e50}），为后续指针定位提供基准。随后，第一次 \texttt{rt\_sigreturn} 切换用于栈区重定位与后续载入：通过将处理器上下文恢复为指向该已知栈基址的 \texttt{read} 状态并调整栈指针 \texttt{rsp}，使进程能够把完整的第二阶段信号帧与参数区准确写入已知地址范围。最后，第二次 \texttt{rt\_sigreturn} 切换衔接在第二次读入完成之后，将各参数寄存器与指令指针恢复为目标系统调用所需状态，完成最终的目标进程切换。
+
+表~\ref{tab:smallest_params} 中记录的四组偏移量均相对于第二阶段已知栈基址计算，用于确定参数区在内存中的排布：\texttt{frame\_len = 0x140}（320 字节）表示第二阶段信号帧及其对齐填充所占的总长度；参数区紧随信号帧之后从 \texttt{binsh\_off = 0x140} 处开始，存放长度为 8 字节的路径字符串 \texttt{"/bin/sh\textbackslash 0"}；其后按 8 字节对齐的 \texttt{argv\_off = 0x148}（即 \texttt{0x140 + 8}）处存放由“路径指针与空终止指针”构成的参数数组，共占 16 字节；紧随其后的 \texttt{envp\_off = 0x158}（即 \texttt{0x148 + 16}）处存放空环境变量指针数组（8 字节零值）。运行脚本将上述偏移与第一阶段观测到的运行时栈基址相加，即可得到各参数在虚拟内存中的准确地址。
+
+WSL2 Linux 6.6 环境下的运行输出如图~\ref{fig:08_result} 所示：脚本启动 \texttt{./smallest}（\texttt{pid 385}）后，依次打印了观测到的运行时栈地址 \texttt{0x7ffcf7192e50} 与四项偏移参数，随后进入交互模式（\texttt{Switching to interactive mode}），执行 \texttt{ls} 命令正常返回当前实验目录的文件列表，表明预期目标与两次信号帧上下文切换均得到验证。
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.78\textwidth]{fig/fig08_result.png}
+  \caption{\texttt{exp\_srop.py} 运行验证输出（运行时栈地址观测与执行结果）}
+  \label{fig:08_result}
+\end{figure}
+
+\subsection{小结}
+
+\texttt{smallest} 展示了操作系统内核信号返回路径与用户态控制流安全之间的耦合关系：即使目标二进制体积被压缩到仅有 6 条指令、几乎不存在常规寄存器加载片段，缺少来源认证的 \texttt{rt\_sigreturn} 机制仍使单次系统调用能够影响整套通用寄存器和指令指针。
+
+针对这一机理，防护思路通常从内核设计与硬件机制两个层面协同考虑：在内核侧，为信号投递维护配对计数或引入信号帧完整性校验（如 Signal Frame Canary）属于可选或学术研究性的加固方案，可从机理上拒绝缺乏对应投递记录的 \texttt{rt\_sigreturn} 调用，但主流通用 Linux 内核默认并未启用此类校验；在编译与硬件侧，结合 PIE 与 ASLR 隐藏代码和栈地址可提高定位难度，而在支持硬件控制流保护的平台上，实际启用 Intel CET 影子栈（Shadow Stack，要求硬件、内核与用户态二进制共同支持并开启）校验返回地址一致性，才能有效阻断此类非预期的控制流转移。
